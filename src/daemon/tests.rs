@@ -42,7 +42,8 @@ fn bootstrap_tool_catalog_uses_project_node_count() {
     let response = super::daemon_bootstrap_response(&request, None, Some(65_395))
         .expect("bootstrap response")
         .expect("tools/list response");
-    let context_description = response.result.expect("tools/list result")["tools"]
+    let result = response.result.expect("tools/list result");
+    let context_description = result["tools"]
         .as_array()
         .expect("tool catalog")
         .iter()
@@ -3154,8 +3155,8 @@ async fn daemon_scheduler_skips_stale_owner_key_after_rekey() {
         ..test_handshake_defaults()
     };
     let engine = super::DaemonEngine::default();
-    let stale_key = super::ProjectServerKey::from_open_project(&cg, &handshake)
-        .expect("stale owner key");
+    let stale_key =
+        super::ProjectServerKey::from_open_project(&cg, &handshake).expect("stale owner key");
 
     save_project_config(
         &cg.store_layout().dashboard_root,
@@ -3176,11 +3177,7 @@ async fn daemon_scheduler_skips_stale_owner_key_after_rekey() {
     let mut current_key = stale_key.clone();
     current_key.scope_prefix = Some("rekeyed".to_string());
     {
-        let mut owners = engine
-            .store_administration
-            .project_servers()
-            .lock()
-            .await;
+        let mut owners = engine.store_administration.project_servers().lock().await;
         owners.insert(stale_key.clone(), server);
         assert!(owners.rekey(&stale_key, &current_key));
     }

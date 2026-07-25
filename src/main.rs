@@ -789,8 +789,8 @@ async fn dispatch_command(command: Commands) -> tracedecay::errors::Result<()> {
         Commands::Migrate { action } => {
             commands::handle_migrate_action(action).await?;
         }
-        Commands::Wipe { all } => {
-            commands::handle_wipe(all).await?;
+        Commands::Wipe { all, project_id } => {
+            commands::handle_wipe(all, &project_id).await?;
         }
         Commands::List { all } => {
             commands::handle_list(all).await?;

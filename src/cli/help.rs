@@ -537,18 +537,22 @@ Stop the TraceDecay daemon and all MCP/CLI writers before the dry-run. Rerun it 
 either input changes; the prior token will be rejected.";
 
 pub(crate) const WIPE_LONG_ABOUT: &str = "\
-Deletes .tracedecay stores (code graph, memory, sessions) for the current \
-folder, its parents, and its children — or every tracked project with --all. \
-Destructive and unrecoverable; re-create indexes with `tracedecay init`. \
-Agent integration config is untouched (see `tracedecay uninstall`).";
+Deletes TraceDecay stores (code graph, memory, sessions) for the current \
+folder, its parents, and its children; exact registered projects selected with \
+--project-id; or every tracked project with --all. Destructive and \
+unrecoverable; re-create indexes with `tracedecay init`. Agent integration \
+config and repository identity markers are untouched.";
 
 pub(crate) const WIPE_AFTER_HELP: &str = "\
 Examples:
   tracedecay wipe                                Wipe stores around the cwd
+  tracedecay wipe --project-id proj_123          Wipe one registered project
+  tracedecay wipe --project-id proj_123 --project-id proj_456
   tracedecay wipe --all                          Wipe every tracked project
 
-Related: tracedecay list (see what would be affected), tracedecay init
-(re-index afterwards), tracedecay uninstall (remove agent config instead).";
+Related: tracedecay projects list (registered IDs), tracedecay list (local
+stores), tracedecay init (re-index afterwards), tracedecay uninstall (remove
+agent config instead).";
 
 pub(crate) const LIST_LONG_ABOUT: &str = "\
 Lists tracedecay projects relative to the current directory (itself, \

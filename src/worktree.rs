@@ -38,9 +38,11 @@ pub struct WorktreeIndexMismatch {
 /// checkout and each linked worktree report their own distinct directory,
 /// which is exactly the distinction this module relies on.
 pub fn git_worktree_root(dir: &Path) -> Option<PathBuf> {
-    // gix discovery walks up the same way `git rev-parse` does but without
-    // a subprocess spawn. A discovered bare repo (no workdir) matches
-    // `--show-toplevel` failing.
+    if let Some((worktree_root, _, _)) = filesystem_git_layout(dir) {
+        return Some(worktree_root);
+    }
+    // Keep gix and Git CLI fallbacks for bare repositories, GIT_DIR overrides,
+    // and non-standard layouts without a discoverable .git entry.
     if let Ok(repo) = gix::discover(dir) {
         return realpath(repo.workdir()?);
     }
@@ -56,6 +58,9 @@ pub fn git_worktree_root(dir: &Path) -> Option<PathBuf> {
 /// For a linked worktree this is the main checkout's `.git` directory, which is
 /// the stable local identity all linked worktrees share.
 pub fn git_common_dir(dir: &Path) -> Option<PathBuf> {
+    if let Some((_, _, common_dir)) = filesystem_git_layout(dir) {
+        return Some(common_dir);
+    }
     if let Ok(repo) = gix::discover(dir) {
         let common_dir = repo.common_dir().to_path_buf();
         let resolved = if common_dir.is_absolute() {
@@ -79,6 +84,9 @@ pub fn git_common_dir(dir: &Path) -> Option<PathBuf> {
 }
 
 pub fn is_detached_linked_worktree(dir: &Path) -> bool {
+    if let Some((_, git_dir, common_dir)) = filesystem_git_layout(dir) {
+        return git_dir != common_dir && crate::branch::current_branch(dir).is_none();
+    }
     let Ok(repo) = gix::discover(dir) else {
         return false;
     };
@@ -91,6 +99,38 @@ pub fn is_detached_linked_worktree(dir: &Path) -> bool {
         .canonicalize()
         .unwrap_or_else(|_| repo.common_dir().to_path_buf());
     git_dir != common_dir && crate::branch::current_branch(dir).is_none()
+}
+
+fn filesystem_git_layout(dir: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
+    let worktree_root = dir
+        .ancestors()
+        .find(|candidate| candidate.join(".git").exists())?;
+    let git_entry = worktree_root.join(".git");
+    let git_dir = if git_entry.is_dir() {
+        git_entry
+    } else {
+        let text = std::fs::read_to_string(&git_entry).ok()?;
+        let path = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
+        if path.is_absolute() {
+            path
+        } else {
+            worktree_root.join(path)
+        }
+    };
+    let git_dir = git_dir.canonicalize().unwrap_or(git_dir);
+    let common_dir = std::fs::read_to_string(git_dir.join("commondir"))
+        .ok()
+        .map(|text| PathBuf::from(text.trim()))
+        .map(|path| {
+            if path.is_absolute() {
+                path
+            } else {
+                git_dir.join(path)
+            }
+        })
+        .map(|path| path.canonicalize().unwrap_or(path))
+        .unwrap_or_else(|| git_dir.clone());
+    Some((realpath(worktree_root)?, git_dir, common_dir))
 }
 
 /// Cheap pre-flight for the `git` subprocess fallbacks in this crate: `git`
@@ -265,6 +305,9 @@ mod tests {
             std::fs::canonicalize(&worktree).unwrap()
         );
         assert_eq!(mismatch.index_root, std::fs::canonicalize(&main).unwrap());
+        assert_eq!(git_common_dir(&worktree), git_common_dir(&main));
+        assert!(is_detached_linked_worktree(&worktree));
+        assert!(!is_detached_linked_worktree(&main));
     }
 
     #[test]

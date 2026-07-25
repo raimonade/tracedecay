@@ -497,12 +497,15 @@ pub enum Commands {
         #[command(subcommand)]
         action: MigrateAction,
     },
-    /// Wipe local tracedecay DBs (current folder, parents, and children)
+    /// Wipe tracedecay project stores
     #[command(long_about = WIPE_LONG_ABOUT, after_help = WIPE_AFTER_HELP)]
     Wipe {
         /// Wipe ALL tracked projects so the global DB ends empty
-        #[arg(short, long)]
+        #[arg(short, long, conflicts_with = "project_id")]
         all: bool,
+        /// Wipe only these exact registered project IDs (repeatable)
+        #[arg(long = "project-id", value_name = "PROJECT_ID", conflicts_with = "all")]
+        project_id: Vec<String>,
     },
     /// List tracedecay projects (current folder, parents, and children)
     #[command(long_about = LIST_LONG_ABOUT, after_help = LIST_AFTER_HELP)]

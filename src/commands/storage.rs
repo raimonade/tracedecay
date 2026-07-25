@@ -31,6 +31,63 @@ fn strict_registered_project_path(
     Ok(path)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProjectIdWipeTarget {
+    project_id: String,
+    display_root: String,
+    data_root: PathBuf,
+}
+
+fn project_id_wipe_targets(
+    projects: &[tracedecay::global_db::CodeProjectRecord],
+    requested_ids: &[String],
+    profile_root: &Path,
+) -> tracedecay::errors::Result<Vec<ProjectIdWipeTarget>> {
+    let requested: std::collections::BTreeSet<&str> =
+        requested_ids.iter().map(String::as_str).collect();
+    let unknown: Vec<&str> = requested
+        .iter()
+        .copied()
+        .filter(|project_id| {
+            !projects
+                .iter()
+                .any(|project| project.project_id == *project_id)
+        })
+        .collect();
+    if !unknown.is_empty() {
+        return Err(tracedecay::errors::TraceDecayError::Config {
+            message: format!("unknown registered project id(s): {}", unknown.join(", ")),
+        });
+    }
+
+    let projects_root = profile_root.join("projects");
+    requested
+        .into_iter()
+        .map(|project_id| {
+            let is_safe_component = Path::new(project_id)
+                .components()
+                .all(|component| matches!(component, std::path::Component::Normal(_)))
+                && Path::new(project_id).components().count() == 1;
+            if !is_safe_component {
+                return Err(tracedecay::errors::TraceDecayError::Config {
+                    message: format!("unsafe registered project id: {project_id:?}"),
+                });
+            }
+            let project = projects
+                .iter()
+                .find(|project| project.project_id == project_id)
+                .ok_or_else(|| tracedecay::errors::TraceDecayError::Config {
+                    message: format!("registered project disappeared during wipe: {project_id}"),
+                })?;
+            Ok(ProjectIdWipeTarget {
+                project_id: project.project_id.clone(),
+                display_root: project.display_root.clone(),
+                data_root: projects_root.join(project_id),
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod wipe_target_tests {
@@ -57,10 +114,216 @@ mod wipe_target_tests {
             );
         }
     }
+
+    fn project(project_id: &str, display_root: &str) -> tracedecay::global_db::CodeProjectRecord {
+        tracedecay::global_db::CodeProjectRecord {
+            project_id: project_id.to_string(),
+            canonical_root: display_root.to_string(),
+            display_root: display_root.to_string(),
+            git_common_dir: None,
+            git_remote_url: None,
+            default_branch: None,
+            created_at: 1,
+            last_seen_at: 1,
+        }
+    }
+
+    #[test]
+    fn project_id_targets_are_exact_deduplicated_registry_matches() {
+        let profile_root = Path::new("/profile");
+        let projects = [
+            project("proj_keep", "/keep"),
+            project("proj_remove", "/remove"),
+        ];
+        let requested = ["proj_remove".to_string(), "proj_remove".to_string()];
+
+        let targets = project_id_wipe_targets(&projects, &requested, profile_root)
+            .expect("known project ids should resolve");
+
+        assert_eq!(
+            targets,
+            vec![ProjectIdWipeTarget {
+                project_id: "proj_remove".to_string(),
+                display_root: "/remove".to_string(),
+                data_root: profile_root.join("projects/proj_remove"),
+            }]
+        );
+    }
+
+    #[test]
+    fn project_id_targets_reject_unknown_ids_before_wiping_anything() {
+        let projects = [project("proj_known", "/known")];
+        let requested = ["proj_known".to_string(), "proj_missing".to_string()];
+
+        let error = project_id_wipe_targets(&projects, &requested, Path::new("/profile"))
+            .expect_err("unknown project ids must abort selection");
+
+        assert!(error.to_string().contains("proj_missing"));
+    }
+
+    #[test]
+    fn project_id_targets_reject_path_components() {
+        let projects = [project("../escape", "/escape")];
+        let requested = ["../escape".to_string()];
+
+        let error = project_id_wipe_targets(&projects, &requested, Path::new("/profile"))
+            .expect_err("project ids must not escape the profile projects directory");
+
+        assert!(error.to_string().contains("unsafe registered project id"));
+    }
 }
 
-/// Handles the `wipe` and `wipe --all` commands.
-pub(crate) async fn handle_wipe(all: bool) -> tracedecay::errors::Result<()> {
+async fn wipe_registered_project_ids(
+    profile_root: &Path,
+    global_db: &tracedecay::global_db::GlobalDb,
+    project_ids: &[String],
+) -> tracedecay::errors::Result<()> {
+    use std::fs;
+
+    let projects = global_db.try_list_code_projects(usize::MAX).await?;
+    let targets = project_id_wipe_targets(&projects, project_ids, profile_root)?;
+
+    for target in &targets {
+        if !target.data_root.exists() {
+            continue;
+        }
+        let manifest_path = target.data_root.join("store_manifest.json");
+        if manifest_path.is_file() {
+            let manifest = tracedecay::storage::read_store_manifest(&manifest_path)?;
+            if manifest.project_id.as_deref() != Some(target.project_id.as_str()) {
+                return Err(tracedecay::errors::TraceDecayError::Config {
+                    message: format!(
+                        "refusing to wipe '{}': store manifest belongs to {:?}",
+                        target.data_root.display(),
+                        manifest.project_id
+                    ),
+                });
+            }
+        } else if fs::read_dir(&target.data_root)
+            .map(|mut entries| entries.next().is_some())
+            .unwrap_or(false)
+        {
+            return Err(tracedecay::errors::TraceDecayError::Config {
+                message: format!(
+                    "refusing to wipe non-empty store without manifest: '{}'",
+                    target.data_root.display()
+                ),
+            });
+        }
+    }
+
+    eprintln!(
+        "\x1b[1;31mThis will wipe {} registered TraceDecay project(s):\x1b[0m",
+        targets.len()
+    );
+    for target in &targets {
+        eprintln!(
+            "  {} ({}) -> {}",
+            target.project_id,
+            target.display_root,
+            target.data_root.display()
+        );
+    }
+    eprintln!("Repository files and identity markers will not be modified.");
+    eprint!("Type \x1b[1;32mgo!\x1b[0m to confirm (anything else aborts): ");
+    io::stderr().flush().ok();
+    let mut answer = String::new();
+    io::stdin().lock().read_line(&mut answer).map_err(|error| {
+        tracedecay::errors::TraceDecayError::Config {
+            message: format!("failed to read stdin: {error}"),
+        }
+    })?;
+    if answer.trim() != "go!" {
+        eprintln!("\x1b[33mAborted — nothing was wiped.\x1b[0m");
+        return Ok(());
+    }
+
+    let staging_root = profile_root
+        .join(".wipe-staging")
+        .join(std::process::id().to_string());
+    fs::create_dir_all(&staging_root).map_err(|error| {
+        tracedecay::errors::TraceDecayError::Config {
+            message: format!(
+                "failed to create wipe staging directory '{}': {error}",
+                staging_root.display()
+            ),
+        }
+    })?;
+
+    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for target in &targets {
+        if !target.data_root.exists() {
+            continue;
+        }
+        let staged_path = staging_root.join(&target.project_id);
+        if let Err(error) = fs::rename(&target.data_root, &staged_path) {
+            for (original, staged_path) in staged.iter().rev() {
+                let _ = fs::rename(staged_path, original);
+            }
+            let _ = fs::remove_dir_all(&staging_root);
+            return Err(tracedecay::errors::TraceDecayError::Config {
+                message: format!(
+                    "failed to stage '{}' for wipe: {error}",
+                    target.data_root.display()
+                ),
+            });
+        }
+        staged.push((target.data_root.clone(), staged_path));
+    }
+
+    let selected_ids: Vec<String> = targets
+        .iter()
+        .map(|target| target.project_id.clone())
+        .collect();
+    let deleted = global_db.delete_code_projects(&selected_ids).await;
+    if deleted != selected_ids.len() {
+        for (original, staged_path) in staged.iter().rev() {
+            let _ = fs::rename(staged_path, original);
+        }
+        let _ = fs::remove_dir_all(&staging_root);
+        return Err(tracedecay::errors::TraceDecayError::Config {
+            message: format!(
+                "registry deletion removed {deleted} of {} selected projects; staged stores were restored",
+                selected_ids.len()
+            ),
+        });
+    }
+
+    let display_roots: Vec<String> = targets
+        .iter()
+        .map(|target| target.display_root.clone())
+        .collect();
+    let _ = global_db.delete_projects(&display_roots).await;
+
+    let mut removal_errors = Vec::new();
+    for (_, staged_path) in &staged {
+        if let Err(error) = fs::remove_dir_all(staged_path) {
+            removal_errors.push(format!("{} ({error})", staged_path.display()));
+        }
+    }
+    if removal_errors.is_empty() {
+        let _ = fs::remove_dir_all(&staging_root);
+    } else {
+        return Err(tracedecay::errors::TraceDecayError::Config {
+            message: format!(
+                "registry cleanup succeeded, but staged store removal failed: {}",
+                removal_errors.join(", ")
+            ),
+        });
+    }
+
+    eprintln!(
+        "\x1b[32mWiped {} registered project(s).\x1b[0m",
+        targets.len()
+    );
+    Ok(())
+}
+
+/// Handles the `wipe`, `wipe --project-id`, and `wipe --all` commands.
+pub(crate) async fn handle_wipe(
+    all: bool,
+    project_ids: &[String],
+) -> tracedecay::errors::Result<()> {
     use std::fs;
     let profile_root = tracedecay::storage::default_profile_root()?;
     let home_tracedecay = Some(profile_root.clone());
@@ -69,6 +332,15 @@ pub(crate) async fn handle_wipe(all: bool) -> tracedecay::errors::Result<()> {
     let _database_scope =
         tracedecay::db::enter_maintenance_database_scope(&lifecycle_lease, &profile_root, "wipe")?;
     let gdb = tracedecay::global_db::GlobalDb::try_open().await?;
+
+    if !project_ids.is_empty() {
+        let global_db =
+            gdb.as_ref()
+                .ok_or_else(|| tracedecay::errors::TraceDecayError::Config {
+                    message: "could not open global DB for project-id wipe".to_string(),
+                })?;
+        return wipe_registered_project_ids(&profile_root, global_db, project_ids).await;
+    }
 
     // `--all` must enumerate the registry only after exclusive maintenance
     // ownership is active. A strict local query avoids both the daemon
