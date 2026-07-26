@@ -206,7 +206,7 @@ impl TraceDecay {
             .as_ref()
             .and_then(|layout| layout.identity.project_id.as_deref());
         let selected_layout_is_authoritative = if let Some(selected) = selected.as_ref() {
-            let inventory = store_identity_inventory(selected).await;
+            let inventory = store_identity_presence_inventory(selected).await;
             inventory.is_healthy() && !inventory.is_pristine()
         } else {
             false
@@ -239,7 +239,7 @@ impl TraceDecay {
         allow_repair: bool,
     ) -> Result<Option<StoreLayout>> {
         if selected_is_sole_exact_root && let Some(selected) = selected.as_ref() {
-            let selected_inventory = store_identity_inventory(selected).await;
+            let selected_inventory = store_identity_presence_inventory(selected).await;
             if selected_inventory.is_healthy() && !selected_inventory.is_pristine() {
                 return Ok(Some(selected.clone()));
             }
@@ -1365,7 +1365,24 @@ impl std::fmt::Display for StoreIdentityInventory {
     }
 }
 
+#[derive(Clone, Copy)]
+enum StoreInventoryMode {
+    Presence,
+    Exact,
+}
+
+async fn store_identity_presence_inventory(layout: &StoreLayout) -> StoreIdentityInventory {
+    store_identity_inventory_with_mode(layout, StoreInventoryMode::Presence).await
+}
+
 async fn store_identity_inventory(layout: &StoreLayout) -> StoreIdentityInventory {
+    store_identity_inventory_with_mode(layout, StoreInventoryMode::Exact).await
+}
+
+async fn store_identity_inventory_with_mode(
+    layout: &StoreLayout,
+    mode: StoreInventoryMode,
+) -> StoreIdentityInventory {
     let authority = DatabaseAuthority::for_runtime(&layout.graph_db_path, "store inventory");
     let open_result = match authority {
         Ok(authority) => Database::open_read_only(&layout.graph_db_path, &authority).await,
@@ -1374,7 +1391,7 @@ async fn store_identity_inventory(layout: &StoreLayout) -> StoreIdentityInventor
     let (graph_health, nodes, files, facts) = match open_result {
         Ok((db, _)) => {
             if let Ok(stats) = db.get_stats().await {
-                let facts = count_rows(db.conn(), "memory_facts").await;
+                let facts = inventory_rows(db.conn(), "memory_facts", mode).await;
                 db.close();
                 ("healthy", stats.node_count, stats.file_count, facts)
             } else {
@@ -1391,10 +1408,10 @@ async fn store_identity_inventory(layout: &StoreLayout) -> StoreIdentityInventor
     {
         let conn = db.dashboard_connection();
         let counts = (
-            count_rows(&conn, "sessions").await,
-            count_rows(&conn, "session_messages").await,
-            count_rows(&conn, "lcm_raw_messages").await
-                + count_rows(&conn, "lcm_summary_nodes").await,
+            inventory_rows(&conn, "sessions", mode).await,
+            inventory_rows(&conn, "session_messages", mode).await,
+            inventory_rows(&conn, "lcm_raw_messages", mode).await
+                + inventory_rows(&conn, "lcm_summary_nodes", mode).await,
         );
         db.close();
         counts
@@ -1424,11 +1441,18 @@ async fn store_identity_inventory(layout: &StoreLayout) -> StoreIdentityInventor
     }
 }
 
-async fn count_rows(connection: &libsql::Connection, table: &str) -> u64 {
-    let Ok(mut rows) = connection
-        .query(&format!("SELECT COUNT(*) FROM {table}"), ())
-        .await
-    else {
+async fn inventory_rows(
+    connection: &libsql::Connection,
+    table: &str,
+    mode: StoreInventoryMode,
+) -> u64 {
+    let query = match mode {
+        StoreInventoryMode::Presence => {
+            format!("SELECT EXISTS(SELECT 1 FROM {table} LIMIT 1)")
+        }
+        StoreInventoryMode::Exact => format!("SELECT COUNT(*) FROM {table}"),
+    };
+    let Ok(mut rows) = connection.query(&query, ()).await else {
         return 0;
     };
     rows.next()
@@ -1588,4 +1612,52 @@ fn print_corruption_warning(db_path: &std::path::Path) {
         "[tracedecay]   Include: tracedecay version (v{version}), OS, and what happened before the crash."
     );
     eprintln!("[tracedecay]");
+}
+
+#[cfg(test)]
+mod inventory_tests {
+    use super::{StoreInventoryMode, inventory_rows};
+
+    #[tokio::test]
+    async fn presence_inventory_reports_only_empty_or_populated()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let database = libsql::Builder::new_local(":memory:").build().await?;
+        let connection = database.connect()?;
+        connection
+            .execute(
+                "CREATE TABLE inventory_fixture (id INTEGER PRIMARY KEY)",
+                (),
+            )
+            .await?;
+
+        assert_eq!(
+            inventory_rows(
+                &connection,
+                "inventory_fixture",
+                StoreInventoryMode::Presence,
+            )
+            .await,
+            0
+        );
+        connection
+            .execute(
+                "INSERT INTO inventory_fixture (id) VALUES (1), (2), (3)",
+                (),
+            )
+            .await?;
+        assert_eq!(
+            inventory_rows(
+                &connection,
+                "inventory_fixture",
+                StoreInventoryMode::Presence,
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            inventory_rows(&connection, "inventory_fixture", StoreInventoryMode::Exact).await,
+            3
+        );
+        Ok(())
+    }
 }
