@@ -491,7 +491,7 @@ fn parse_message_search_request(args: &Value) -> Result<MessageSearchRequest<'_>
         catch_up: args
             .get("catch_up")
             .and_then(Value::as_bool)
-            .unwrap_or(true),
+            .unwrap_or(false),
         scope,
         message_type: parse_session_message_type(args)?,
         limit: args

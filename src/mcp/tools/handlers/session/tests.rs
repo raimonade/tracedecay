@@ -2,6 +2,25 @@ use super::*;
 use crate::mcp::response_handles::lock_response_handle_store;
 use crate::sessions::{SessionMessageRecord, SessionRecord};
 
+#[test]
+fn message_search_catch_up_requires_explicit_opt_in() {
+    let default_args = serde_json::json!({ "query": "session handoff" });
+    let default_request =
+        parse_message_search_request(&default_args).expect("a query-only request should parse");
+    assert!(
+        !default_request.catch_up,
+        "omitting catch_up must never start transcript ingestion"
+    );
+
+    let explicit_args = serde_json::json!({
+        "query": "session handoff",
+        "catch_up": true
+    });
+    let explicit_request = parse_message_search_request(&explicit_args)
+        .expect("an explicit catch-up request should parse");
+    assert!(explicit_request.catch_up);
+}
+
 #[tokio::test]
 async fn identical_message_catch_ups_share_one_leader() {
     let key = format!("test-singleflight-{}", std::process::id());

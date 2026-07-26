@@ -7,7 +7,7 @@ pub(super) fn def_message_search() -> ToolDefinition {
     def(
         "tracedecay_message_search",
         "Message Search",
-        "Search ingested transcript messages across all supported providers by default. Searches catch up the selected provider scope unless catch_up is false; pass provider only when intentionally scoping results to one provider. Set goals=true to instead list each session's latest Codex thread goal (objective + current status) — a quick 'what was this session working on / is it still active' view; goals mode makes query optional.",
+        "Search already-ingested transcript messages across all supported providers by default. Transcript catch-up is opt-in because it can be expensive: set catch_up=true only when fresh provider transcripts are required, and pass provider when intentionally scoping ingestion. Set goals=true to instead list each session's latest Codex thread goal (objective + current status) — a quick 'what was this session working on / is it still active' view; goals mode makes query optional.",
         json!({
             "type": "object",
             "properties": {
@@ -21,7 +21,7 @@ pub(super) fn def_message_search() -> ToolDefinition {
                 },
                 "provider": {
                     "type": "string",
-                    "description": "Optional explicit result scope. Omit or use 'all' for unified cross-provider recall; scoped searches catch up only that provider. Use 'hermes' for Hermes agent conversation history ingested from per-profile state.db stores.",
+                    "description": "Optional explicit result scope. Omit or use 'all' for unified cross-provider recall. When catch_up=true, only the selected provider is ingested. Use 'hermes' for Hermes agent conversation history ingested from per-profile state.db stores.",
                     "enum": crate::sessions::providers::MESSAGE_SEARCH_PROVIDER_IDS
                 },
                 "project_key": {
@@ -34,7 +34,7 @@ pub(super) fn def_message_search() -> ToolDefinition {
                 },
                 "catch_up": {
                     "type": "boolean",
-                    "description": "Whether to ingest/catch up local provider transcripts before searching (default: true). Set false for strictly read-only audits of already-ingested messages."
+                    "description": "Whether to ingest/catch up local provider transcripts before searching (default: false). Set true only when fresh transcript ingestion is explicitly required; this may be expensive for large provider histories."
                 },
                 "parent_session_id": {
                     "type": "string",
