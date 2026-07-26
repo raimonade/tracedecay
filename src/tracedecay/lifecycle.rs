@@ -264,8 +264,8 @@ impl TraceDecay {
             return Ok(Some(candidate));
         };
 
-        let selected_inventory = store_identity_inventory(&selected).await;
-        let candidate_inventory = store_identity_inventory(&candidate).await;
+        let selected_inventory = store_identity_presence_inventory(&selected).await;
+        let candidate_inventory = store_identity_presence_inventory(&candidate).await;
         let manifest_matches_project_root = |layout: &StoreLayout| {
             let manifest_path = layout.manifest_path.as_deref()?;
             let manifest = storage::read_store_manifest(manifest_path).ok()?;
@@ -1390,14 +1390,25 @@ async fn store_identity_inventory_with_mode(
     };
     let (graph_health, nodes, files, facts) = match open_result {
         Ok((db, _)) => {
-            if let Ok(stats) = db.get_stats().await {
-                let facts = inventory_rows(db.conn(), "memory_facts", mode).await;
-                db.close();
-                ("healthy", stats.node_count, stats.file_count, facts)
-            } else {
-                db.close();
-                ("corrupt", 0, 0, 0)
-            }
+            let inventory = match mode {
+                StoreInventoryMode::Presence => Some((
+                    inventory_rows(db.conn(), "nodes", mode).await,
+                    inventory_rows(db.conn(), "files", mode).await,
+                    inventory_rows(db.conn(), "memory_facts", mode).await,
+                )),
+                StoreInventoryMode::Exact => match db.get_stats().await {
+                    Ok(stats) => Some((
+                        stats.node_count,
+                        stats.file_count,
+                        inventory_rows(db.conn(), "memory_facts", mode).await,
+                    )),
+                    Err(_) => None,
+                },
+            };
+            db.close();
+            inventory.map_or(("corrupt", 0, 0, 0), |(nodes, files, facts)| {
+                ("healthy", nodes, files, facts)
+            })
         }
         Err(_) if layout.graph_db_path.exists() => ("corrupt", 0, 0, 0),
         Err(_) => ("missing", 0, 0, 0),
