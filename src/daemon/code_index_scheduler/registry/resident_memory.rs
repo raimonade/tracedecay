@@ -53,6 +53,9 @@ impl CodeIndexSchedulerRegistryV1 {
             cold_mount_reservations: Arc::new(std::sync::Mutex::new(
                 std::collections::BTreeMap::new(),
             )),
+            profile_storage_budget: Arc::new(
+                super::super::storage_budget::ProfileCodeIndexStorageAuthorityV1::default(),
+            ),
             background_reconcile_admission: Arc::new(tokio::sync::Semaphore::new(
                 super::bounded_daemon_admission_permits(),
             )),

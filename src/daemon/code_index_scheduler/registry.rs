@@ -46,6 +46,7 @@ mod runtime_generation_census_tests;
 mod scope_identity;
 
 use self::ignored_dependencies::exact_activated_serving_generation;
+use super::storage_budget;
 pub(super) use scope_identity::{latest_matches_scope_identity, text_matches_scope_identity};
 
 const GENERATION_PUBLICATION_CHANNEL_CAPACITY: usize = 128;
@@ -344,6 +345,7 @@ pub(super) struct MountedCodeIndexWorktreeV1 {
     pub(super) repository_id: RepositoryId,
     pub(super) worktree_id: WorktreeId,
     scope_store_root: PathBuf,
+    pub(super) storage_reservation_bytes: u64,
     last_access_scheduled_micros: Arc<AtomicI64>,
     pub(super) query_authority: Option<(
         ManifestDigest,
@@ -750,6 +752,7 @@ pub(crate) struct CodeIndexSchedulerRegistryV1 {
     /// Exact roots currently opening a scheduler. This contains no runtime;
     /// followers wake and resolve through `mounted` after the owner settles.
     cold_mount_reservations: Arc<Mutex<BTreeMap<PathBuf, Arc<ColdMountReservationSlotV1>>>>,
+    pub(super) profile_storage_budget: Arc<storage_budget::ProfileCodeIndexStorageAuthorityV1>,
     background_reconcile_admission: Arc<tokio::sync::Semaphore>,
     serving_generation_installation_tokens: Arc<AtomicU64>,
     generation_publications: tokio::sync::broadcast::Sender<CodeIndexGenerationPublishedV1>,
@@ -2298,6 +2301,18 @@ impl CodeIndexSchedulerRegistryV1 {
         // Keep CPU-bound cold-open identity setup off runtime workers.
         let scoped_store_root = super::scoped_code_index_store_root(&store_root, &project_root);
         let mounted_scope_store_root = scoped_store_root.clone();
+        let profile_storage_reservation = self
+            .admit_profile_code_index_storage(
+                &project_id,
+                &project_root,
+                &store_root,
+                graph_activation.policy().is_enabled(),
+            )
+            .await?;
+        let storage_reservation_bytes = profile_storage_reservation.as_ref().map_or(
+            0,
+            storage_budget::ProfileCodeIndexStorageReservationV1::reservation_bytes,
+        );
         let open_project_id = project_id.clone();
         let open_project_root = project_root.clone();
         let open_byte_pool = Arc::clone(&self.byte_pool);
@@ -2939,6 +2954,7 @@ impl CodeIndexSchedulerRegistryV1 {
             repository_id,
             worktree_id,
             scope_store_root: mounted_scope_store_root.clone(),
+            storage_reservation_bytes,
             last_access_scheduled_micros: Arc::clone(&last_access_scheduled_micros),
             query_authority: None,
             semantic_query_authority: None,
