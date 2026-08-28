@@ -35,10 +35,16 @@ use tracedecay_domain::canonical_text::encode_tagged_lowercase_hex;
 use tracedecay_domain::canonical_text::{encode_lowercase_hex, is_lowercase_hex, sha256_hex};
 use tracedecay_domain::{CodeGenerationId, ManifestDigest, UtcMicros, canonical_sha256};
 
+mod budget_eviction;
 mod generation_scan;
 mod graph_replay_release;
 mod locking;
 mod scope_quarantine;
+pub use budget_eviction::{
+    CodeIndexBudgetEvictionAuthorizationV1, CodeIndexBudgetEvictionCandidateV1,
+    CodeIndexBudgetEvictionReceiptV1, execute_code_index_budget_eviction,
+    observe_code_index_budget_eviction_candidate, recover_code_index_budget_eviction,
+};
 pub use graph_replay_release::{
     CodeGenerationGraphReplayReleasePageV1, CodeGenerationGraphReplayReleaseV1,
     code_generation_graph_replay_release_page, complete_code_generation_graph_replay_release,

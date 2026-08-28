@@ -185,15 +185,30 @@ fn census_entry(
     }
     let metadata = std::fs::symlink_metadata(&path).map_err(|error| read_failed(&path, error))?;
     let file_type = metadata.file_type();
-    if file_type.is_symlink() {
-        return Err(ProfileStorageCensusErrorV1::SymbolicLink { path });
-    }
     let relative = path.strip_prefix(profile_root).map_err(|_| {
         ProfileStorageCensusErrorV1::NoncanonicalProjectLayout {
             path: path.clone(),
             message: "entry escaped the profile root".to_owned(),
         }
     })?;
+    if file_type.is_symlink() {
+        if relative
+            .components()
+            .next()
+            .and_then(|component| component.as_os_str().to_str())
+            == Some(PROJECTS_DIRECTORY)
+        {
+            return Err(ProfileStorageCensusErrorV1::SymbolicLink { path });
+        }
+        hash_entry(&mut state.hasher, b'L', relative, &metadata);
+        let target = std::fs::read_link(&path).map_err(|error| read_failed(&path, error))?;
+        let target_bytes = os_str_sort_key(target.as_os_str());
+        state
+            .hasher
+            .update((target_bytes.len() as u64).to_be_bytes());
+        state.hasher.update(target_bytes);
+        return Ok(());
+    }
     let scope = scope_identity(relative, file_type.is_dir())?;
 
     if file_type.is_dir() {
@@ -281,6 +296,9 @@ fn scope_identity(
     let scope_hash = components[3]
         .to_str()
         .ok_or_else(|| noncanonical(relative, "scope hash is not UTF-8"))?;
+    if is_known_code_index_authority_entry(scope_hash) {
+        return Ok(None);
+    }
     if scope_hash.len() != SCOPE_HASH_HEX_BYTES
         || !scope_hash
             .bytes()
@@ -298,6 +316,19 @@ fn scope_identity(
         project_id: components[1].to_string_lossy().into_owned(),
         scope_hash: scope_hash.to_owned(),
     }))
+}
+
+fn is_known_code_index_authority_entry(name: &str) -> bool {
+    matches!(
+        name,
+        ".code-index-scope-retention.lock"
+            | ".code-index-scope-retention-transaction-v1.json"
+            | ".code-index-scope-retention-quarantine-v1"
+            | ".code-index-scope-binding-cleanup-intent-v1.json"
+            | "code-index-scope-retention-receipts-v1"
+            | ".code-index-budget-eviction-transaction-v1.json"
+            | "code-index-budget-eviction-receipts-v1"
+    )
 }
 
 fn hash_entry(hasher: &mut Sha256, kind: u8, relative: &Path, metadata: &Metadata) {
@@ -426,6 +457,32 @@ mod tests {
     }
 
     #[test]
+    fn known_scope_authority_artifacts_are_counted_as_non_scope_bytes() {
+        let profile = tempfile::tempdir().unwrap();
+        let code_index = profile
+            .path()
+            .join(PROJECTS_DIRECTORY)
+            .join(PROJECT)
+            .join(CODE_INDEX_DIRECTORY);
+        std::fs::create_dir_all(code_index.join("code-index-budget-eviction-receipts-v1")).unwrap();
+        std::fs::write(code_index.join(".code-index-scope-retention.lock"), b"lock").unwrap();
+        std::fs::write(
+            code_index
+                .join("code-index-budget-eviction-receipts-v1")
+                .join("receipt.json"),
+            b"receipt",
+        )
+        .unwrap();
+
+        let census =
+            census_profile_storage(profile.path(), ProfileStorageCensusLimitsV1::default())
+                .unwrap();
+
+        assert_eq!(census.non_scope_bytes, 11);
+        assert!(census.scopes.is_empty());
+    }
+
+    #[test]
     fn noncanonical_scope_identity_fails_closed() {
         let profile = tempfile::tempdir().unwrap();
         let invalid = profile
@@ -443,18 +500,36 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn symbolic_links_fail_closed() {
+    fn non_project_symbolic_links_are_hashed_but_never_followed() {
         use std::os::unix::fs::symlink;
 
         let profile = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("bytes"), b"outside").unwrap();
         symlink(outside.path(), profile.path().join("linked")).unwrap();
-        assert_eq!(
+        let census =
+            census_profile_storage(profile.path(), ProfileStorageCensusLimitsV1::default())
+                .unwrap();
+        assert_eq!(census.observed_bytes, 0);
+        assert_eq!(census.observed_entries, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_symbolic_links_fail_closed() {
+        use std::os::unix::fs::symlink;
+
+        let profile = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir(profile.path().join(PROJECTS_DIRECTORY)).unwrap();
+        symlink(
+            outside.path(),
+            profile.path().join(PROJECTS_DIRECTORY).join(PROJECT),
+        )
+        .unwrap();
+        assert!(matches!(
             census_profile_storage(profile.path(), ProfileStorageCensusLimitsV1::default()),
-            Err(ProfileStorageCensusErrorV1::SymbolicLink {
-                path: profile.path().join("linked")
-            })
-        );
+            Err(ProfileStorageCensusErrorV1::SymbolicLink { .. })
+        ));
     }
 }
