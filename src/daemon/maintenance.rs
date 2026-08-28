@@ -1336,6 +1336,44 @@ impl MaintenanceCoordinator {
             }
         }
 
+        if continuation.is_none() && !self.cancellation.is_cancelled() {
+            let census_root = profile_root.to_path_buf();
+            match tokio::task::spawn_blocking(move || {
+                tracedecay_usecases::retention::profile_storage_census::census_profile_storage(
+                    &census_root,
+                    tracedecay_usecases::retention::profile_storage_census::ProfileStorageCensusLimitsV1::default(),
+                )
+            })
+            .await
+            {
+                Ok(Ok(census)) => super::log_daemon_event(
+                    "profile_storage_census",
+                    &[
+                        ("outcome", "observed".to_owned()),
+                        ("observed_bytes", census.observed_bytes.to_string()),
+                        ("non_scope_bytes", census.non_scope_bytes.to_string()),
+                        ("observed_entries", census.observed_entries.to_string()),
+                        ("code_index_scopes", census.scopes.len().to_string()),
+                        ("revision_sha256", census.revision_sha256),
+                    ],
+                ),
+                Ok(Err(error)) => super::log_daemon_event(
+                    "profile_storage_census",
+                    &[
+                        ("outcome", "unavailable".to_owned()),
+                        ("reason", error.to_string()),
+                    ],
+                ),
+                Err(error) => super::log_daemon_event(
+                    "profile_storage_census",
+                    &[
+                        ("outcome", "failed".to_owned()),
+                        ("reason", error.to_string()),
+                    ],
+                ),
+            }
+        }
+
         let mut metrics = self.metrics.lock().await;
         metrics.ticks = metrics.ticks.saturating_add(1);
         metrics.deferred_stores = metrics.deferred_stores.saturating_add(deferred);
