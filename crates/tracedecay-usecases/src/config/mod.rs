@@ -59,7 +59,7 @@ impl Default for TraceDecayConfig {
             track_call_sites: true,
             git_ignore: true,
             diagnostics_prewarm: false,
-            native_graph_activation: true,
+            native_graph_activation: false,
             semantic: SemanticConfig::default(),
             sync: SyncConfig::default(),
             telemetry: TelemetryConfig::default(),

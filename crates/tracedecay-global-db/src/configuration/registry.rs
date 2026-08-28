@@ -487,7 +487,7 @@ impl Default for ProjectDefaults {
             track_call_sites: true,
             git_ignore: true,
             diagnostics_prewarm: false,
-            native_graph_activation: true,
+            native_graph_activation: false,
             telemetry_timings: true,
             sync: SyncDefaults::default(),
         }

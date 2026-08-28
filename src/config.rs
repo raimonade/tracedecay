@@ -194,7 +194,7 @@ fn default_git_ignore() -> bool {
 }
 
 fn default_native_graph_activation() -> bool {
-    true
+    false
 }
 
 fn default_sync_auto_watch() -> bool {

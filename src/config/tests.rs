@@ -1483,10 +1483,10 @@ mod runtime_configuration_cutover {
             .await
             .expect("registered default must converge before runtime materialization");
         assert_ne!(converged.revision_id, initial.revision_id);
-        assert!(converged.config.native_graph_activation);
+        assert!(!converged.config.native_graph_activation);
         assert_eq!(
             converged.snapshot.effective_values.get(&setting),
-            Some(&ConfigurationValueV1::Boolean(true))
+            Some(&ConfigurationValueV1::Boolean(false))
         );
         let reopened = runtime
             .ensure_runtime_configuration_for_test(root.path(), &layout)
