@@ -192,6 +192,12 @@ impl SessionTemporalRefreshSchedulerRegistry {
         state.wake();
         let supervisor = hotpath::future!(
             async move {
+                if session_ingest_disabled() {
+                    // Profiling/deployment switch: leave the scheduler mounted but run
+                    // no transcript ingest workers competing with code-index storage.
+                    worker_state.mark_stopped();
+                    return;
+                }
                 let _instrumentation = SessionTemporalRefreshSupervisorInstrumentation::new();
                 let mut workers = tokio::task::JoinSet::new();
                 let mut panic_attempt = 0u32;
@@ -601,6 +607,13 @@ impl SessionTemporalRefreshSchedulerRegistry {
 
 fn inert_session_temporal_refresh_wake() -> SessionTemporalRefreshWake {
     SessionTemporalRefreshWake::unavailable()
+}
+
+/// Truthy `TRACEDECAY_SESSION_INGEST_DISABLED` stops session-history ingest
+/// workers for deployments that only need code retrieval.
+fn session_ingest_disabled() -> bool {
+    std::env::var("TRACEDECAY_SESSION_INGEST_DISABLED")
+        .is_ok_and(|value| !value.is_empty() && value != "0")
 }
 
 pub(super) fn session_refresh_retry_delay(
