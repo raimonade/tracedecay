@@ -6332,6 +6332,39 @@ async fn failed_cold_mount_releases_its_reservation_for_retry() {
     registry.shutdown().await;
 }
 
+#[tokio::test]
+async fn cold_mount_records_durable_scope_access_without_blocking_mount() {
+    let fixture = GitFixture::new(&[("src/lib.rs", "pub fn accessed() {}\n")]);
+    let store = TempDir::new().expect("store root");
+    let registry = CodeIndexSchedulerRegistryV1::new(1);
+
+    assert!(
+        registry
+            .mount_worktree(
+                test_project_id(),
+                fixture.path(),
+                store.path().to_path_buf(),
+                None,
+            )
+            .await
+            .expect("cold mount"),
+        "cold mount publishes one owner"
+    );
+    let scope = super::scoped_code_index_store_root(store.path(), fixture.path());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let recorded = loop {
+        match tracedecay_usecases::retention::code_index_scope_recency::read_code_index_scope_last_used(&scope) {
+            Ok(Some(recorded)) => break recorded,
+            Ok(None) if Instant::now() < deadline => tokio::time::sleep(Duration::from_millis(10)).await,
+            other => panic!("scope access was not durably recorded: {other:?}"),
+        }
+    };
+
+    registry.shutdown().await;
+
+    assert!(recorded > 0, "mount recency uses a real epoch timestamp");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn distinct_cold_mounts_respect_capacity_before_opening() {
     let first = GitFixture::new(&[("src/lib.rs", "pub fn first() {}\n")]);

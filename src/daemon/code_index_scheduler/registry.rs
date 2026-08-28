@@ -12,7 +12,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock, RwLock, Weak,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -343,6 +343,8 @@ pub(crate) struct CodeIndexSchedulerMemoryStatsV1 {
 pub(super) struct MountedCodeIndexWorktreeV1 {
     pub(super) repository_id: RepositoryId,
     pub(super) worktree_id: WorktreeId,
+    scope_store_root: PathBuf,
+    last_access_scheduled_micros: Arc<AtomicI64>,
     pub(super) query_authority: Option<(
         ManifestDigest,
         Arc<tracedecay_query::retrieval::QueryAuthorityV1>,
@@ -1695,6 +1697,50 @@ impl CodeIndexSchedulerRegistryV1 {
         }
     }
 
+    fn note_scope_access(scope_store_root: PathBuf, last_access_scheduled_micros: Arc<AtomicI64>) {
+        let now_micros = now_micros().0;
+        if now_micros < 0 {
+            return;
+        }
+        let previous = last_access_scheduled_micros.load(Ordering::Acquire);
+        if previous >= now_micros
+            || (previous > 0
+                && now_micros.saturating_sub(previous)
+                    < tracedecay_usecases::retention::code_index_scope_recency::DEFAULT_CODE_INDEX_SCOPE_ACCESS_COALESCE_MICROS_V1)
+        {
+            return;
+        }
+        if last_access_scheduled_micros
+            .compare_exchange(previous, now_micros, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        tokio::spawn(async move {
+            let record = tokio::task::spawn_blocking(move || {
+                tracedecay_usecases::retention::code_index_scope_recency::record_code_index_scope_access(
+                    &scope_store_root,
+                    now_micros,
+                    tracedecay_usecases::retention::code_index_scope_recency::DEFAULT_CODE_INDEX_SCOPE_ACCESS_COALESCE_MICROS_V1,
+                )
+            })
+            .await;
+            match record {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => tracing::warn!(
+                    event = "code_index_scope_access_record_failed",
+                    error = %error,
+                    "code-index scope access evidence could not be recorded"
+                ),
+                Err(error) => tracing::warn!(
+                    event = "code_index_scope_access_task_failed",
+                    error = %error,
+                    "code-index scope access task did not complete"
+                ),
+            }
+        });
+    }
+
     fn note_wake(
         pending_wake: &PendingWakeV1,
         wake: &tokio::sync::Notify,
@@ -2251,6 +2297,7 @@ impl CodeIndexSchedulerRegistryV1 {
         };
         // Keep CPU-bound cold-open identity setup off runtime workers.
         let scoped_store_root = super::scoped_code_index_store_root(&store_root, &project_root);
+        let mounted_scope_store_root = scoped_store_root.clone();
         let open_project_id = project_id.clone();
         let open_project_root = project_root.clone();
         let open_byte_pool = Arc::clone(&self.byte_pool);
@@ -2303,6 +2350,7 @@ impl CodeIndexSchedulerRegistryV1 {
         let scheduler = Arc::new(Mutex::new(opened));
         let semantic_evaluation_publication_gate = Arc::new(tokio::sync::Mutex::new(()));
         let ignored_dependency_admissions = Arc::new(Mutex::new(BTreeMap::new()));
+        let last_access_scheduled_micros = Arc::new(AtomicI64::new(0));
         let pending_wake = Arc::new(PendingWakeV1::default());
         let index_observability =
             Arc::new(OnceLock::<super::observability::CodeIndexObservabilityV1>::new());
@@ -2890,6 +2938,8 @@ impl CodeIndexSchedulerRegistryV1 {
         entry.insert(MountedCodeIndexWorktreeV1 {
             repository_id,
             worktree_id,
+            scope_store_root: mounted_scope_store_root.clone(),
+            last_access_scheduled_micros: Arc::clone(&last_access_scheduled_micros),
             query_authority: None,
             semantic_query_authority: None,
             query_activation_revision: None,
@@ -2919,6 +2969,7 @@ impl CodeIndexSchedulerRegistryV1 {
         });
         // Until retained decode/truth verification completes, reads see warming
         // instead of serving unproven bytes.
+        Self::note_scope_access(mounted_scope_store_root, last_access_scheduled_micros);
         Self::note_wake(&pending_wake, &wake, CodeIndexCadenceTriggerV1::Mount);
         Ok(true)
     }
@@ -3229,14 +3280,16 @@ impl CodeIndexSchedulerRegistryV1 {
         // mid-session ref switch keeps the mounted ranking authority until
         // the route remounts. Exact digest is a remount key, not a reason
         // to deny search after HEAD moved.
-        unique_mounted_for_scope(&mounted, scope)
-            .unique()
-            .and_then(|(_, worktree)| {
-                worktree
-                    .query_authority
-                    .as_ref()
-                    .map(|(_scope_digest, authority)| Arc::clone(authority))
-            })
+        let (_, worktree) = unique_mounted_for_scope(&mounted, scope).unique()?;
+        let authority = worktree
+            .query_authority
+            .as_ref()
+            .map(|(_scope_digest, authority)| Arc::clone(authority))?;
+        let scope_store_root = worktree.scope_store_root.clone();
+        let last_access_scheduled_micros = Arc::clone(&worktree.last_access_scheduled_micros);
+        drop(mounted);
+        Self::note_scope_access(scope_store_root, last_access_scheduled_micros);
+        Some(authority)
     }
 
     #[cfg(test)]
