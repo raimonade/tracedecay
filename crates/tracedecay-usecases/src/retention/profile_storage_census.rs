@@ -192,12 +192,7 @@ fn census_entry(
         }
     })?;
     if file_type.is_symlink() {
-        if relative
-            .components()
-            .next()
-            .and_then(|component| component.as_os_str().to_str())
-            == Some(PROJECTS_DIRECTORY)
-        {
+        if is_projects_path(relative) {
             return Err(ProfileStorageCensusErrorV1::SymbolicLink { path });
         }
         hash_entry(&mut state.hasher, b'L', relative, &metadata);
@@ -207,6 +202,13 @@ fn census_entry(
             .hasher
             .update((target_bytes.len() as u64).to_be_bytes());
         state.hasher.update(target_bytes);
+        return Ok(());
+    }
+    if !file_type.is_dir() && !file_type.is_file() {
+        if is_projects_path(relative) {
+            return Err(ProfileStorageCensusErrorV1::UnsupportedEntry { path });
+        }
+        hash_entry(&mut state.hasher, b'S', relative, &metadata);
         return Ok(());
     }
     let scope = scope_identity(relative, file_type.is_dir())?;
@@ -254,6 +256,14 @@ fn census_entry(
             .ok_or(ProfileStorageCensusErrorV1::ByteOverflow)?;
     }
     Ok(())
+}
+
+fn is_projects_path(relative: &Path) -> bool {
+    relative
+        .components()
+        .next()
+        .and_then(|component| component.as_os_str().to_str())
+        == Some(PROJECTS_DIRECTORY)
 }
 
 fn scope_identity(
@@ -507,6 +517,19 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("bytes"), b"outside").unwrap();
         symlink(outside.path(), profile.path().join("linked")).unwrap();
+        let census =
+            census_profile_storage(profile.path(), ProfileStorageCensusLimitsV1::default())
+                .unwrap();
+        assert_eq!(census.observed_bytes, 0);
+        assert_eq!(census.observed_entries, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn profile_runtime_socket_is_hashed_without_payload_bytes() {
+        let profile = tempfile::tempdir().unwrap();
+        let _socket =
+            std::os::unix::net::UnixListener::bind(profile.path().join("daemon.sock")).unwrap();
         let census =
             census_profile_storage(profile.path(), ProfileStorageCensusLimitsV1::default())
                 .unwrap();
