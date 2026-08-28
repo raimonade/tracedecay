@@ -91,10 +91,11 @@ pub struct CodeIndexScopeStorageCandidateV1 {
     pub reclaimability: CodeIndexScopeStorageReclaimabilityV1,
 }
 
-/// Bytes outside scope directories plus reservations participating in admission.
+/// Profile bytes outside scope directories plus reservations participating in admission.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CodeIndexStorageAdmissionRequestV1 {
-    /// Receipts, quarantine, and other code-index bytes not owned by a scope.
+    /// Every measured profile byte not owned by one inventoried scope, including
+    /// sessions, models, receipts, quarantine, and database sidecars.
     pub non_scope_bytes: u64,
     /// Reservations already granted to concurrent builds.
     pub in_flight_reserved_bytes: u64,
