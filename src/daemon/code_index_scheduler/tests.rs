@@ -9904,11 +9904,9 @@ async fn graph_off_overflow_preserves_text_owner_progress_without_full_decode() 
         .map(|(path, source)| (path.as_str(), source.as_str()))
         .collect::<Vec<_>>();
     let fixture = GitFixture::new(&source_refs);
+    let canonical_fixture = fixture.path().canonicalize().expect("canonical fixture");
     let store = TempDir::new().expect("store root");
-    let scoped_store = super::scoped_code_index_store_root(
-        store.path(),
-        &fixture.path().canonicalize().expect("canonical fixture"),
-    );
+    let scoped_store = super::scoped_code_index_store_root(store.path(), &canonical_fixture);
     let (scope, privacy_domain) = {
         let mut scheduler = scheduler(
             &fixture,
@@ -9930,7 +9928,7 @@ async fn graph_off_overflow_preserves_text_owner_progress_without_full_decode() 
         )
     };
     std::fs::remove_file(
-        super::scoped_code_index_store_root(store.path(), fixture.path())
+        super::scoped_code_index_store_root(store.path(), &canonical_fixture)
             .join("freshness_witness.v1"),
     )
     .expect("remove restore witness to reproduce a cold preserved-profile mount");
@@ -10143,7 +10141,7 @@ async fn graph_off_overflow_preserves_text_owner_progress_without_full_decode() 
         "graph-off text serving must not decode the full generation"
     );
     let artifact_names = std::fs::read_dir(super::code_text_artifacts_root(
-        &super::scoped_code_index_store_root(store.path(), fixture.path()),
+        &super::scoped_code_index_store_root(store.path(), &canonical_fixture),
     ))
     .expect("read text artifact root")
     .filter_map(Result::ok)
